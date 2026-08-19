@@ -23,10 +23,6 @@ class SimulatedTwistFormerLinear(torch.nn.Linear):
         kernel_name = self.hq_config.get('kernel', 'simulated')
         if kernel_name == 'simulated':
             self._kernel = fn_modules.SimulatedTwistFormerFn
-        elif kernel_name == 'fp8_pure':
-            self._kernel = fn_modules.LinearPureFP8Fn
-        elif kernel_name == 'fp8_hey':
-            self._kernel = fn_modules.LinearS4FP8Fn
         elif kernel_name == 'none':
             self._kernel = fn_modules.LinearFn
         else:

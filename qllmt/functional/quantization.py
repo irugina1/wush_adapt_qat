@@ -1,8 +1,5 @@
 import torch
-import qllmt
-import random
 import math
-import qllmt._CUDA as cuda_quant_module
 
 
 @torch.compile(dynamic=True)
@@ -29,11 +26,6 @@ def simulated_row_wise_int8_absmax_quant(x):
 @torch.compile(dynamic=True)
 def simulated_global_quant_with_scale(x, scale):
     return (x / scale).clamp(min=-127, max=127).round() * scale
-
-
-MIN_NUMEL = 4096 * 4096
-
-
 
 
 @torch.compile(dynamic=True)
@@ -95,38 +87,6 @@ def simulated_quantize_fp8(x, norm_val=1., scale=None, dtype=torch.float8_e4m3fn
     x = x / scale
     x = x.to(dtype)
     return x.to(org_dtype) * scale
-
-@torch.compile(dynamic=True)
-def quantize_fp8(x, norm_val=1. ):
-    dtype=torch.float8_e4m3fn
-    scale = torch.norm(x, float('inf')) / torch.finfo(dtype).max * norm_val
-    x = x / scale
-    x = x.to(dtype)
-    return x, scale
-
-@torch.compile(dynamic=True)
-def quantize_int8(x, norm_val=1. ):
-    dtype=torch.int8
-    scale = torch.norm(x, float('inf')) / torch.iinfo(dtype).max * norm_val
-    x = x / scale
-    x = x.round().to(dtype)
-    return x, scale
-
-@torch.compile(dynamic=True)
-def quantize_fp8_tr(x, norm_val=1. ):
-    dtype=torch.float8_e4m3fn
-    scale = torch.norm(x, float('inf')) / torch.finfo(dtype).max * norm_val
-    x = x / scale
-    x = x.to(dtype)
-    return x.T.contiguous(), scale
-
-@torch.compile(dynamic=True)
-def quantize_int8_tr(x, norm_val=1. ):
-    dtype=torch.int8
-    scale = torch.norm(x, float('inf')) / torch.iinfo(dtype).max * norm_val
-    x = x / scale
-    x = x.round().to(dtype)
-    return x.T.contiguous(), scale
 
 def generate_fp_codebook(scheme='fp4_e2m1fn'):
     schemes = {
@@ -205,12 +165,14 @@ def quantize_fp_codebook(x, scheme='fp4_e2m1fn', scale=None, gs_range=10, gs_ste
 
     scale = torch.tensor(scale, device=x.device) if not isinstance(scale, torch.Tensor) else scale
 
-    if x.dtype == torch.bfloat16:
-        qx = cuda_quant_module.codebook_quantize(x / scale, codebook)
-    elif x.dtype == torch.float32:
-        qx = cuda_quant_module.codebook_quantize_f(x / scale, codebook)
-    else:
-        raise ValueError(f'Unsupported CUDA matrix dtype: {x.dtype}')
+    # Nearest-codebook lookup in pure torch (replaces the removed
+    # qllmt._CUDA.codebook_quantize kernel): bucketize against the midpoints
+    # of the sorted codebook, computed in fp32 (all FP4/FP6 codebook values
+    # are exactly representable in fp32 and bf16).
+    codebook32 = codebook.float()
+    boundaries = (codebook32[1:] + codebook32[:-1]) / 2
+    idx = torch.bucketize((x / scale).float(), boundaries)
+    qx = codebook32[idx].to(x.dtype)
 
     return qx * scale
 

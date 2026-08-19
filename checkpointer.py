@@ -1,5 +1,5 @@
 from llmfoundry.callbacks import HuggingFaceCheckpointer
-from qllmt.nn import is_wrapped, wrap_model, unwrap_model, unpatch_fsdp_model
+from qllmt.nn import is_wrapped, wrap_model, unwrap_model
 
 import contextlib
 import copy
@@ -88,7 +88,6 @@ class HadHFCheckpointer(HuggingFaceCheckpointer):
             original_tokenizer = state.model.tokenizer
 
         print('Checkpointing...')
-        unpatch_fsdp_model(state_dict_model)
 
         if version.parse(torch.__version__) > version.parse('2.2.9'):
             from torch.distributed._tensor import DTensor

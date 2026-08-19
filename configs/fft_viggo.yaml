@@ -48,7 +48,7 @@ quant_config:
     quant_e: none
     quant_x: none
   simulate: true
-  kernel: simulated # kernel, fp8_pure, fp8_hey
+  kernel: simulated
 
 
 # Tokenizer

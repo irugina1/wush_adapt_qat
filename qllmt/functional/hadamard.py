@@ -1,5 +1,20 @@
 import torch, math
-import qllmt
+
+try:
+    import fast_hadamard_transform
+except ImportError:
+    # CUDA-only pip package; keep the module importable (e.g. CPU tests) and
+    # fail with a clear error only when a transform is actually requested.
+    fast_hadamard_transform = None
+
+
+def _require_fast_hadamard_transform():
+    if fast_hadamard_transform is None:
+        raise ImportError(
+            'fast_hadamard_transform is required for Hadamard kernels: '
+            'pip install fast-hadamard-transform (needs CUDA)',
+        )
+
 
 def is_pow2(n):
     return (n & (n - 1) == 0) and (n > 0)
@@ -66,13 +81,14 @@ def get_hadK(n, transpose=False, device=None, dtype=None):
     return out
 
 def matmul_hadU_cuda(X, hadK, K, transpose=False):
+    _require_fast_hadamard_transform()
     n = X.shape[-1]
     if K == 1:
-        return qllmt.power_two_had(X.contiguous(), 1.0/math.sqrt(n)) 
+        return fast_hadamard_transform.hadamard_transform(X.contiguous(), 1.0/math.sqrt(n)) 
     if transpose:
         hadK = hadK.T
     input = X.view(-1, K, n // K)
-    input = qllmt.power_two_had(input.contiguous(), 1.0/math.sqrt(n))
+    input = fast_hadamard_transform.hadamard_transform(input.contiguous(), 1.0/math.sqrt(n))
     input = hadK @ input
     return input.reshape(X.shape)
 

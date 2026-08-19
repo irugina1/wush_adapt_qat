@@ -762,14 +762,6 @@ def main(cfg: DictConfig) -> Trainer:
         quant_config=quant_config,
     )
 
-    qfsdp_activated = False
-    if quant_config is not None and 'qfsdp' in quant_config.get('kernel', '') and fsdp_config is not None:
-        qfsdp_activated = True
-        ignored_modules = [m for n, m in model.named_modules() if 'norm' in n]
-        for m in ignored_modules:
-            m.to(device=torch.cuda.current_device())
-        fsdp_config['ignored_modules'] = ignored_modules
-
     # Padded Generation
     tokenizer.pad_token_id = tokenizer.eos_token_id
     tokenizer.pad_token = tokenizer.eos_token
@@ -862,15 +854,6 @@ def main(cfg: DictConfig) -> Trainer:
         profiler=profiler,
         compile_config=compile_config,
     )
-
-    if qfsdp_activated:
-        kernel = quant_config['kernel']
-        apply_had = 'halo1' in kernel or 'halo2' in kernel
-        assert 'fp8' in kernel or 'int8' in kernel, f'Unsupported precision: {kernel}'
-        halo_precision = 'fp8' if 'fp8' in kernel else 'int8'
-        halo_dtype = qllmt.nn.halo_helpers._precision_to_dtype(halo_precision)
-        qllmt.nn.patch_fsdp_model(model.model, qdtype=halo_dtype, apply_had=apply_had)
-        print('Model patched with QFSDP!')
 
     if should_log_config:
         log.info('Logging config')
