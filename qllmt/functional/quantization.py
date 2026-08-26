@@ -2,6 +2,8 @@ import torch
 import math
 
 
+# ---- legacy bf16 fake-quant helpers (quantize-dequantize in the input dtype). Used by the WALO
+# kernels (qllmt/nn/walo_helpers.py) and by the non-INT8 fallback path; unchanged on purpose. ----
 @torch.compile(dynamic=True)
 def simulated_global_int8_absmax_quant(x):
     scale = x.abs().max()
@@ -21,6 +23,73 @@ def simulated_row_wise_int8_absmax_quant(x):
     scales = x.abs().max(dim=-1, keepdim=True)[0]
     scales = scales.clamp(min=1e-5) / 127
     return (x / scales).clamp(min=-127, max=127).round() * scales
+
+
+# ---- INT8 GEMM emulation with the arithmetic of HALO's kernels (paper Sec. 4: tensor-wise symmetric
+# absmax, round-to-nearest, INT8 x INT8 -> INT32 accumulation, scales applied once at the end). ----
+INT8_ABSMAX_MODES = {
+    'global': ('int8_absmax_global', 'absmax_global', 'global', 'absmax'),
+    'col_wise': ('int8_absmax_col_wise', 'absmax_col_wise', 'col_wise'),
+    'row_wise': ('int8_absmax_row_wise', 'absmax_row_wise', 'row_wise'),
+}
+
+
+def int8_absmax_granularity(mode):
+    """'global' | 'row_wise' | 'col_wise' for the symmetric INT8 absmax modes, else None."""
+    for gran, names in INT8_ABSMAX_MODES.items():
+        if mode in names:
+            return gran
+    return None
+
+
+@torch.compile(dynamic=True)
+def int8_absmax_quantize(x, granularity='global', code_dtype=torch.bfloat16, qmax=127):
+    """Symmetric absmax RTN integer codes and the fp32 scale(s) (broadcastable to x). All arithmetic is
+    fp32 whatever x.dtype is: dividing and rounding in bf16 moves codes that sit near a rounding
+    boundary, and re-rounding q*scale to bf16 is not what an integer kernel does. The codes are
+    returned as *exact integers in bf16* by default (|q| <= 127 is exactly representable), so a
+    tensor-core bf16 GEMM with fp32 output multiplies them exactly -- see int8_mm.
+    qmax: 127 for INT8 (default); 7 for symmetric INT4 (15 levels, same exact-GEMM arithmetic)."""
+    xf = x.float()
+    if granularity == 'global':
+        amax = xf.abs().amax()
+    elif granularity == 'row_wise':
+        amax = xf.abs().amax(dim=-1, keepdim=True)
+    elif granularity == 'col_wise':
+        amax = xf.abs().amax(dim=-2, keepdim=True)
+    else:
+        raise ValueError(f'Unsupported granularity: {granularity}')
+    scale = amax.clamp(min=1e-5) / qmax
+    q = (xf / scale).round().clamp(min=-qmax, max=qmax).to(code_dtype)
+    return q, scale
+
+
+def int8_mm(a, b):
+    """Exact product of two integer-code matrices a [M, K] @ b [K, N] -> fp32 [M, N] (INT32-exact, like
+    an INT8 GEMM kernel). Codes are integer-valued bf16 (or int8): every product is an exact integer and
+    the fp32 accumulation is exact while partial sums stay below 2**24, which holds for real layers
+    (typical |q| is O(1-10); the adversarial bound K*127**2 would need every code at +-127); beyond that
+    the error is 2**-24 relative, far below the bf16 output rounding. A plain bf16 GEMM costs the
+    same as the unquantized one and handles transposed views natively, whereas torch._int_mm needs a
+    transposed-contiguous B to be fast, plus an int32 epilogue."""
+    if a.dtype == torch.int8:
+        a = a.bfloat16()
+    if b.dtype == torch.int8:
+        b = b.bfloat16()
+    if a.is_cuda:
+        return torch.mm(a, b, out_dtype=torch.float32)
+    return torch.mm(a.float(), b.float())
+
+
+@torch.compile(dynamic=True)
+def int8_gemm_epilogue(acc, s1, s2, dtype):
+    return (acc * s1 * s2).to(dtype)
+
+
+@torch.compile(dynamic=True)
+def scale_cast(acc, scale, dtype):
+    """(acc * scale).to(dtype): the epilogue of the WALO forward-only INT8 path (one combined scale)."""
+    return (acc * scale).to(dtype)
 
 
 @torch.compile(dynamic=True)
@@ -177,16 +246,22 @@ def quantize_fp_codebook(x, scheme='fp4_e2m1fn', scale=None, gs_range=10, gs_ste
     return qx * scale
 
 
+_SIMULATED_INT8_ABSMAX_QUANT = {
+    'global': simulated_global_int8_absmax_quant,
+    'col_wise': simulated_col_wise_int8_absmax_quant,
+    'row_wise': simulated_row_wise_int8_absmax_quant,
+}
+
+
 @torch.no_grad()
 def quantize_simulate(x, mode, **kwargs):
+    granularity = int8_absmax_granularity(mode)
     if mode == 'none':
         return x
-    elif mode in ['int8_absmax_global', 'absmax_global', 'global', 'absmax']:
-        return simulated_global_int8_absmax_quant(x)
-    elif mode in ['int8_absmax_col_wise', 'absmax_col_wise', 'col_wise']:
-        return simulated_col_wise_int8_absmax_quant(x)
-    elif mode in ['int8_absmax_row_wise', 'absmax_row_wise', 'row_wise']:
-        return simulated_row_wise_int8_absmax_quant(x)
+    elif granularity is not None:
+        # the INT8 absmax modes and their aliases, resolved through the one
+        # vocabulary in INT8_ABSMAX_MODES (shared with the exact-GEMM path)
+        return _SIMULATED_INT8_ABSMAX_QUANT[granularity](x)
     elif mode in ['int8_block32', 'block32']:
         kwargs = {'block_size': 32, 'simulate': True, **kwargs}
         return jetfire_quantize(x, **kwargs)
