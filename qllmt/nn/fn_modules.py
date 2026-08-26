@@ -67,11 +67,9 @@ def _matmul_hq_simulate(mat1, mat2, transpose_mat1, transpose_mat2, had_mat1_mod
 class SimulatedTwistFormerFn(torch.autograd.Function):
 
     @staticmethod
-    @torch.no_grad()
-    def forward(ctx, x, w, hq_config, layer_name=None):
+    def forward(ctx, x, w, hq_config):
         ctx.hq_config = hq_config
         ctx.save_for_backward(x, w)
-        ctx.layer_name = layer_name
 
         simulate = hq_config.get('simulate', True)
         assert simulate, 'Only simulated quantization is supported for now.'
@@ -88,11 +86,9 @@ class SimulatedTwistFormerFn(torch.autograd.Function):
         )
 
     @staticmethod
-    @torch.no_grad()
     def backward(ctx, e):
         hq_config = ctx.hq_config
         x, w = ctx.saved_tensors
-        layer_name = ctx.layer_name
 
         grad_input = grad_weight = None
 
@@ -120,7 +116,7 @@ class SimulatedTwistFormerFn(torch.autograd.Function):
                 quant_mat2_mode=hq_config['bwd2']['quant_x']
             )
 
-        return grad_input, grad_weight, None, None
+        return grad_input, grad_weight, None
 
 
 class LinearFn(torch.autograd.Function):
@@ -131,22 +127,18 @@ class LinearFn(torch.autograd.Function):
     """
 
     @staticmethod
-    @torch.no_grad()
-    def forward(ctx, x, w, hq_config, layer_name=None):
+    def forward(ctx, x, w, hq_config):
         assert x.dtype == w.dtype == torch.bfloat16, f'Only bfloat16 inputs are supported for now. x.dtype={x.dtype}, w.dtype={w.dtype}'
         ctx.save_for_backward(x, w)
-        ctx.layer_name = layer_name
         return x @ w.t()
 
     @staticmethod
-    @torch.no_grad()
     def backward(ctx, ey):
         assert ey.dtype == torch.bfloat16, f'Only bfloat16 inputs are supported for now. ey.dtype={ey.dtype}'
         x, w = ctx.saved_tensors
-        layer_name = ctx.layer_name
         ex = gw = None
         if ctx.needs_input_grad[0]:
             ex = ey @ w
         if ctx.needs_input_grad[1]:
             gw = ey.t() @ x
-        return ex, gw, None, None
+        return ex, gw, None

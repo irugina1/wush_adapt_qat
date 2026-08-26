@@ -1,94 +1,71 @@
-# 😇 HALO: Hadamard-Assisted Lower-Precision Optimization for LLMs 🚀
+# WALO
 
-[![arXiv](https://img.shields.io/badge/arXiv-2501.02625-b31b1b.svg)](https://arxiv.org/abs/2501.02625)
+Low-precision LLM finetuning with data-aware block transforms.
 
-__HALO__ is a novel quantization-aware training method for fine-tuning Large Language Models (LLMs) with low-precision matrix multiplications. It integrates **Hadamard transformations** to mitigate outliers, enabling accurate **INT8** and **FP6** fine-tuning while maintaining compute efficiency. HALO achieves up to **1.41×** speedup over full-precision fine-tuning while preserving accuracy, supporting both full and parameter-efficient fine-tuning (PEFT). 
+This repository started from [HALO](https://github.com/IST-DASLab/HALO) (Hadamard-Assisted
+Lower-Precision Optimization, arXiv:2501.02625) and was cleaned up to be a pure-PyTorch,
+simulated-quantization codebase:
 
-<img width="700" alt="image" src="./data/HALO-illustration.jpeg" />
+- **No compiled kernels.** The in-tree CUDA extension (`qllmt/kernels`), the `gemm-int8` /
+  `gemm-fp8` submodules, CUTLASS, and the Jetfire/SwitchBack baselines are gone. The
+  Hadamard transform comes from the `fast-hadamard-transform` pip package.
+- **No composer.** `train.py` is a plain PyTorch training loop driven by the same
+  llm-foundry-style YAML configs. The only remaining llm-foundry usage is its
+  `finetuning` dataloader (via the registry entry point in `dataloader_utils.py`).
+- **No vendored PEFT fork.** Plain LoRA works through upstream `peft`; the HQT path was
+  dropped.
 
-__HALO__ is implemented with efficient CUDA kernels and integrates seamlessly with **Fully Sharded Data Parallel (FSDP)** for low-precision communication, making it ideal for large-scale distributed training. 💡
+## Layout
 
-## Installation 🛠️
-First, start by cloning the repository with its submodules:
+| Path | Purpose |
+|---|---|
+| `train.py` | Training entrypoint: `python train.py configs/base.yaml configs/fft_gsm8k.yaml key=value ...` |
+| `eval.py` | Task eval (gsm8k / viggo / sql) |
+| `preprocessing.py` | Dataset formatting functions referenced from the YAMLs |
+| `checkpointer.py` | `hadamard_config.json` round-trip for saved HF checkpoints |
+| `dataloader_utils.py`, `llmfoundry_utils.py` | Vendored llm-foundry helpers (registry, batch-size math, tokenizer, optimizer) |
+| `qllmt/` | The quantization package: model wrapping + simulated quantizers + transforms |
+| `configs/`, `scripts/` | `base.yaml` + per-dataset overlays, and launchers |
+
+## Install
 
 ```bash
-git clone --recurse-submodules https://github.com/IST-DASLab/HALO.git
-```
-or if it you have already cloned the repository, you can update the submodules with:
-```bash
-git submodule update --init --recursive
+pip install -r requirements.txt
+pip install -e .
 ```
 
-Create a new environment (`python=3.10` is tested). Our code currently supports CUDA >=12.4, but using older CUDA versions should be possible by disabling some of the CUDA kernels.
+## Run
 
-```bash
-# Create an environment, with whatever method you want
-conda create -n halo python=3.10
-conda activate halo
-```
-
-Then run the following commands in order:
-
-```bash
-# Install the requirements
-source install.sh
-```
-
-## Training 👨‍🏫
-To fine-tune a Llama-3-8B model, you can run:
 ```bash
 cd scripts
-CUDA_VISIBLE_DEVICES=0,1,2,3 bash train_halo.sh DATASET=<dataset> LR=<lr> KERNEL_TYPE=<kernel_type>
+bash fft_walo.sh DATASET=sql LR=3e-5 KERNEL_TYPE=simulated FWD_X_QUANT=global FWD_W_QUANT=global
 ```
 
-For the dataset and lr you can try the following combinations: (sql, 3e-5), (viggo, 4e-5), (gsm8k, 6e-6). Regarding the kernel type, you can choose any of the following:
-- `base`: this runs the base BF16 experiment, with HALO disabled.
-- `halo0_fp8`: runs our Halo level 0 with FP8 precision.
-- `halo2_int8`: runs our Halo level 2 with INT8 precision.
+The launcher's defaults reproduce HALO's `train_fft.sh` recipe:
+`Meta-Llama-3-8B-Instruct`, `decoupled_adamw` (composer's decoupled weight
+decay, fp32 Adam state), 1 epoch, 20 warmup batches, batch size 32, linear
+decay to 0, bf16 autocast, no gradient clipping. Paper learning rates: (sql,
+3e-5), (viggo, 4e-5), (gsm8k, 6e-6). `KERNEL_TYPE=simulated` with the
+`FWD_*`/`BWD1_*`/`BWD2_*` knobs (all `none` by default) is HALO's fake-quant
+grid; `OPTIMIZER=decoupled_adamw_8bit` opts into 8-bit Adam moments.
 
-You can add `_qfsdp` to enable HQ-FSDP, for example: `halo0_fp8_qfsdp`. Other combinations of precision and HALO levels also work, e.g., `halo1_int8_qfsdp`.
+After training the script promotes the last `step_<N>` checkpoint to the run
+directory and runs `eval.py` on it, exactly like HALO did.
 
+Plain `KEY=VAL` arguments set the launcher's env knobs; dotted keys are passed
+straight through to `train.py` as OmegaConf overrides. Configs are layered:
+`configs/base.yaml` holds everything shared, `configs/fft_<dataset>.yaml` adds
+the dataset's loader (later files win, CLI overrides win over both).
 
-## Benchmarks 📊
-The benchmark files are located in the `tests` directory:
-```bash
-cd tests
-```
+`quant_config.kernel` selects the quantization mode; `base` trains unmodified BF16,
+`simulated` uses the configurable fake-quant grid in `quant_config` (fwd/bwd1/bwd2 blocks).
 
-### Linear Module
-You can run the single layer benchmarks using the following command:
-```bash
-CUDA_VISIBLE_DEVICES=0 python linear_module_benchmark.py --kernels base switchback jetfire halo2_int8 halo1_fp8 halo0_fp8 halo1_fp8
-```
+Checkpoints are saved in HF format together with `hadamard_config.json`, so
+`eval.py --model_path <dir> --dataset gsm8k` can re-wrap the model exactly as trained.
 
-### Per-Block Benchmarks
-To run the single-gpu block-level benchmarks, run:
-```bash
-CUDA_VISIBLE_DEVICES=0 python benchmark_llama3_halo.py --num_blocks 3 --kernels base haloi_int8 haloi_fp8 halo0_fp8 halo1_fp8 halo2_int8
-```
-Here `haloi` corresponds to the Ideal kernels in the paper.
-
-For multi-gpu INT8 benchmarks, run:
-```bash
-NCCL_NTHREADS=64 CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --standalone --nnodes=1 --nproc-per-node=4 benchmark_llama3_halo.py --fsdp --num_blocks 3 --kernels base haloi_int8 haloi_int8_qfsdp halo2_int8 halo2_int8_qfsdp
-```
-and for FP8:
-```bash
-NCCL_NTHREADS=64 CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --standalone --nnodes=1 --nproc-per-node=4 benchmark_llama3_halo.py --fsdp --num_blocks 3 --kernels base haloi_fp8 haloi_fp8_qfsdp halo0_fp8 halo0_fp8_qfsdp halo1_fp8 halo1_fp8_qfsdp
-```
-Note that `NCCL_NTHREADS=64` is tuned for RTX 4090. For newer GPUs, you may use the default value without setting it.
-
-
-## Citation 📖
-If you use HALO in your research, please cite our paper:
-```bibtex
-@article{halo2025,
-      title={HALO: Hadamard-Assisted Lower-Precision Optimization for LLMs}, 
-      author={Saleh Ashkboos and Mahdi Nikdan and Soroush Tabesh and Roberto L. Castro and Torsten Hoefler and Dan Alistarh},
-      year={2025},
-      eprint={2501.02625},
-      archivePrefix={arXiv},
-      primaryClass={cs.LG},
-      url={https://arxiv.org/abs/2501.02625}, 
-}
-```
+Every eval reports two accuracies: `acc_original` uses HALO's scoring verbatim
+(exact string match on the `####` answer / viggo attributes / SQL) and is the
+number comparable to the HALO paper; `acc_lenient` extracts the last number for
+gsm8k, parses viggo attributes without splitting inside `[...]`, and compares
+case/whitespace-normalized SQL. Both land in `eval.txt`, the per-sample
+`eval.jsonl` (`correct_original` / `correct_lenient`), and wandb.

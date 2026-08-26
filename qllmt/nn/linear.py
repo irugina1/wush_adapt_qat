@@ -65,12 +65,4 @@ class SimulatedTwistFormerLinear(torch.nn.Linear):
     def forward(self, x):
         x_shape = x.shape
         x_view = x.view(-1, x_shape[-1])
-        # if hasattr(x, 'quant_scale'):
-        #     setattr(x_view, 'quant_scale', x.quant_scale)
-        #     setattr(x_view, 'quant_output', x.quant_output.view(-1, x_shape[-1]))
-        return self._kernel.apply(
-            x_view,
-            self.weight,
-            self.hq_config,
-            getattr(self, 'layer_name', None),
-        ).view(*x_shape[:-1], -1)
+        return self._kernel.apply(x_view, self.weight, self.hq_config).view(*x_shape[:-1], -1)

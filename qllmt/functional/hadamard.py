@@ -92,7 +92,18 @@ def matmul_hadU_cuda(X, hadK, K, transpose=False):
     input = hadK @ input
     return input.reshape(X.shape)
 
-def right_had(x, transpose=False):
+def right_had(x, group_size=None, transpose=False):
+    if group_size is not None:
+        # Group-wise Hadamard on blocks of the last dim. The Hadamard matrix is
+        # symmetric, so transpose is a no-op here (H.t() == H).
+        _require_fast_hadamard_transform()
+        assert x.shape[-1] % group_size == 0, \
+            f'group_size {group_size} must divide the last dimension {x.shape[-1]}'
+        init_shape = x.shape
+        return fast_hadamard_transform.hadamard_transform(
+            x.reshape(-1, init_shape[-1] // group_size, group_size),
+            1.0 / math.sqrt(group_size)
+            ).reshape(init_shape)
     hadK, K = get_hadK(x.shape[-1], device=x.device, dtype=x.dtype)
     return matmul_hadU_cuda(x, hadK, K, transpose=transpose)
 

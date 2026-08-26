@@ -162,12 +162,3 @@ def viggo_preprocessing_function(inp: Dict) -> Dict:
     except Exception as e:
         raise ValueError(f"Unable to extract prompt/response from {inp}") from e
     return chat_preprocess(prompt, response, get_tokenizer())
-
-
-def code_preprocessing_function(inp: Dict) -> Dict:
-    try:
-        if 'input' not in inp:
-            inp['input'] = inp['instruction']
-    except Exception as e:
-        raise ValueError(f"Unable to extract prompt/response from {inp}") from e
-    return chat_preprocess(inp['input'], inp['output'], get_tokenizer())

@@ -1,0 +1,72 @@
+# Shared training config. Pair with a per-dataset overlay (later files win):
+#   python train.py configs/base.yaml configs/fft_gsm8k.yaml [key=value ...]
+global_seed: 17
+model_name_or_path: # set via CLI (model_name_or_path=...)
+
+load_path: # optional resume checkpoint (.pt file or HF directory)
+precision: amp_bf16
+
+max_duration: # set via CLI (e.g. 1ep)
+eval_interval: 1ep
+eval_first: false
+seed: ${global_seed}
+
+global_train_batch_size: # set via CLI
+device_train_microbatch_size: 16
+device_eval_batch_size: 16
+
+run_name: # if left blank, read from env var $RUN_NAME
+
+model:
+  pretrained_model_name_or_path: ${model_name_or_path}
+  dtype: bfloat16
+  gradient_checkpointing: false
+
+quant_config:
+  # base | simulated | fwdwalo_<TRANSFORM>[_fixed][_weightonly]_<PRECISION>
+  # 'simulated' is HALO's fake-quant grid: it additionally reads the
+  # fwd/bwd1/bwd2 blocks documented in qllmt/nn/fn_modules.py (defaults: all
+  # 'none' == bf16 training; scripts/fft_walo.sh exposes them as env knobs).
+  kernel: base
+
+tokenizer:
+  name: ${model_name_or_path}
+  kwargs:
+    model_max_length: ${max_seq_len}
+
+scheduler:
+  name: linear_decay_with_warmup
+  t_warmup: 20ba
+  alpha_f: 0
+
+optimizer:
+  name: decoupled_adamw
+  lr: # set via CLI
+  betas:
+  - 0.9
+  - 0.999
+  eps: 1.0e-8
+  weight_decay: 0.0
+
+# FSDP (used when launched via torchrun / NPROC>1; ignored single-process)
+fsdp_config:
+  sharding_strategy: FULL_SHARD
+  mixed_precision: FULL
+  activation_checkpointing: true
+  activation_checkpointing_reentrant: true
+  forward_prefetch: true
+  activation_cpu_offload: false
+  limit_all_gathers: true
+
+# Logging
+log_to_console: true
+console_log_interval: 1ba
+
+callbacks:
+  had_hf_checkpointer:
+    precision: # set via CLI
+    save_folder: checkpoints/${run_name}
+    save_interval: 1dur
+
+loggers:
+  wandb: {}

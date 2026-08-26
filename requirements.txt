@@ -1,16 +1,20 @@
-llm-foundry==0.8.0
-lm_eval==0.4.2
-ml_collections
-bitsandbytes
-seaborn
-fire
-jupyterlab
-pandas
-numpy
-transformers
-accelerate
-ipython
-ipywidgets
-wandb
+# Core training stack
+llm-foundry==0.8.0        # only used for: the `finetuning` dataloader (registry entry point) + tiktoken tokenizer wrapper
 transformers~=4.47.1
 accelerate~=1.2.1
+datasets
+omegaconf
+catalogue
+
+# Transforms
+fast-hadamard-transform==1.0.4.post1  # replaces the vendored CUDA hadamard kernel
+scipy
+
+# Optional / tooling
+bitsandbytes              # decoupled_adamw_8bit optimizer
+peft                      # LoRA finetuning + AutoPeftModelForCausalLM in eval.py
+fire
+wandb
+pandas
+rich
+pytest
