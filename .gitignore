@@ -14,3 +14,7 @@ Makefile
 core.*
 output_*
 scripts/wandb
+*.gpumem.csv
+# outputs never go in this branch
+results/
+checkpoints/
