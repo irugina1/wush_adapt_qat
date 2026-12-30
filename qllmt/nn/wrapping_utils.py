@@ -1,6 +1,11 @@
+import logging
+
 import torch
 
 from .linear import SimulatedTwistFormerLinear
+from .walo_linear import WaloLinear
+
+log = logging.getLogger(__name__)
 
 # Defaults for the 'simulated' kernel's fake-quant grid (all-none == a plain
 # bf16 linear), so configs only need to spell out the parts they change.
@@ -51,18 +56,18 @@ def swap_module(network, module_name, new_module):
 
 def is_wrapped(model):
     for _, module in model.named_modules():
-        if isinstance(module, SimulatedTwistFormerLinear):
+        if isinstance(module, (SimulatedTwistFormerLinear, WaloLinear)):
             return True
     return False
 
 
-def wrap_linear_module(module, config):
+def wrap_linear_module(module, name, config):
     kernel = config.get('kernel', 'simulated')
     if kernel == 'base':
-        print(f'not wrapping since kernel is {kernel}')
         return module
+    elif kernel.startswith('fwdwalo'):
+        return WaloLinear.from_unquantized(module, name=name, hq_config=config)
     elif kernel in ('simulated', 'none'):
-        print(f'wrapping with {kernel}', end=' -> ')
         return SimulatedTwistFormerLinear.from_unquantized(
             module, hq_config=_merge_simulated_grid(config))
     else:
@@ -72,18 +77,22 @@ def wrap_linear_module(module, config):
 def wrap_model(model, config, exceptions=['classifier', 'lm_head']):
     assert config is not None, "config is required"
     setattr(model, "hadamard_config", config)
-    print("wrapping config:", getattr(model, "hadamard_config"))
-
     assert not is_wrapped(model), "model is already wrapped"
 
+    wrapped, skipped = 0, 0
     for name, module in model.named_modules():
         if isinstance(module, torch.nn.Linear):
             if any([exc in name for exc in exceptions]):
-                print(f"skipped wrapping {name}")
+                skipped += 1
                 continue
-            wrapped_module = wrap_linear_module(module, config)
+            wrapped_module = wrap_linear_module(module, name, config)
+            if wrapped_module is not module:
+                wrapped += 1
             swap_module(model, name, wrapped_module)
-            print(f"{name} wrapped")
+    log.info(
+        f"wrap_model: kernel={config.get('kernel')!r}, "
+        f"{wrapped} linears wrapped, {skipped} skipped ({exceptions})",
+    )
 
     return model
 
@@ -92,9 +101,11 @@ def unwrap_model(model):
     assert is_wrapped(model), "model is not wrapped"
     delattr(model, "hadamard_config")
 
+    unwrapped = 0
     for name, module in model.named_modules():
-        if isinstance(module, SimulatedTwistFormerLinear):
+        if isinstance(module, (SimulatedTwistFormerLinear, WaloLinear)):
             swap_module(model, name, module.unwrap())
-            print(f"{name} unwrapped")
+            unwrapped += 1
+    log.info(f"unwrap_model: {unwrapped} linears unwrapped")
 
     return model

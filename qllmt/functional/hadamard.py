@@ -20,65 +20,55 @@ def is_pow2(n):
     return (n & (n - 1) == 0) and (n > 0)
 
 HADK_CACHE = {}
+
+# Non-power-of-two sizes are handled as H_{n/K} (x) had_K with one of the hand-built matrices below
+# (Llama-3 down_proj 14336 = 512 x 28, Llama-3.2-3B hidden 3072 = 256 x 12, ...). The tuple order is
+# the lookup precedence.
+_HADK_FACTORS = (172, 156, 140, 108, 100, 60, 52, 36, 28, 40, 20, 12, 44, 76, 68)
+
+
+def hadamard_factor(n):
+    """K such that a size-n Hadamard is available as H_{n/K} (x) had_K (K == 1 for a power of two),
+    or None when no factorisation is known."""
+    if is_pow2(n):
+        return 1
+    for K in _HADK_FACTORS:
+        if n % K == 0 and is_pow2(n // K):
+            return K
+    return None
+
+
 def get_hadK(n, transpose=False, device=None, dtype=None):
     assert device is not None, "device must be specified"
     assert dtype is not None, "dtype must be specified"
-    
     if (n, transpose, device, dtype) in HADK_CACHE:
         return HADK_CACHE[(n, transpose, device, dtype)]
-
-    hadK, K = None, None
-    if is_pow2(n):
-        K = 1
-    elif n % 172 == 0 and is_pow2(n // 172):  # llama-2-7b up
-        K = 172
-        hadK = get_had172().T if transpose else get_had172()
-    elif n % 156 == 0 and is_pow2(n // 156):  # llama-1-30b 3x hidden
-        K = 156
-        hadK = get_had156().T if transpose else get_had156()
-    elif n % 140 == 0 and is_pow2(n//140):  # llama-1-30b intermediate 
-        K = 140
-        hadK = get_had140().T if transpose else get_had140()
-    elif n % 108 == 0 and is_pow2(n // 108):  # llama-1-13b intermediate 
-        K = 108
-        hadK = get_had108().T if transpose else get_had108()
-    elif n % 100 == 0 and is_pow2(n // 100):
-        K = 100
-        hadK = get_had100().T if transpose else get_had100()
-    elif n % 60 == 0 and is_pow2(n // 60):  # llama-1-13b 3x hidden
-        K = 60
-        hadK = get_had60().T if transpose else get_had60()
-    elif n % 52 == 0 and is_pow2(n // 52):  # llama-1-13b 1x hidden
-        K = 52
-        hadK = get_had52().T if transpose else get_had52()
-    elif n % 36 == 0 and is_pow2(n // 36):
-        K = 36
-        hadK = get_had36().T if transpose else get_had36()
-    elif n % 28 == 0 and is_pow2(n // 28):
-        K = 28
-        hadK = get_had28().T if transpose else get_had28()
-    elif n % 40 == 0 and is_pow2(n // 40):
-        K = 40
-        hadK = get_had40().T if transpose else get_had40()
-    elif n % 20 == 0 and is_pow2(n // 20):
-        K = 20
-        hadK = get_had20().T if transpose else get_had20()
-    elif n % 12 == 0 and is_pow2(n // 12):
-        K = 12
-        hadK = get_had12().T if transpose else get_had12()
-    elif n % 44 == 0 and is_pow2(n // 44):
-        K = 44
-        hadK = get_had44().T if transpose else get_had44()
+    K = hadamard_factor(n)
+    assert K is not None, f'Unsupported size: {n}'
+    if K == 1:
+        out = None, 1
     else:
-        assert False, f'Unsupported size: {n}'
-
-    if device is None or hadK is None:
-        out = hadK, K
-    else:
-        out = hadK.to(device).to(dtype), K
-
+        hadK = globals()[f'get_had{K}']()
+        out = (hadK.T if transpose else hadK).to(device).to(dtype), K
     HADK_CACHE[(n, transpose, device, dtype)] = out
     return out
+
+
+def dense_hadamard(n, dtype=torch.float32, device='cpu'):
+    """The orthonormal (n, n) matrix M with right_had(x) == x @ M, materialised for code that needs the
+    Hadamard as an explicit factor (the WUSH transform). right_had views x as (K, n/K), runs the
+    Sylvester-ordered fast transform along the n/K axis and multiplies had_K along the K axis, i.e.
+    M = kron(had_K.T, H_{n/K}) / sqrt(n); for a power of two K == 1 and M is the Sylvester matrix."""
+    K = hadamard_factor(n)
+    if K is None:
+        raise ValueError(f'No Hadamard matrix of size {n}: supported sizes are 2^k and 2^k * K for K in {_HADK_FACTORS}')
+    device = torch.device(device)
+    H = torch.ones(1, 1, dtype=dtype, device=device)
+    while H.shape[0] < n // K:  # Sylvester doubling; entries stay exactly +-1 in any dtype
+        H = torch.cat([torch.cat([H, H], 1), torch.cat([H, -H], 1)], 0)
+    if K > 1:
+        H = torch.kron(globals()[f'get_had{K}']().T.contiguous().to(device=device, dtype=dtype), H)
+    return H / math.sqrt(n)
 
 def matmul_hadU_cuda(X, hadK, K, transpose=False):
     _require_fast_hadamard_transform()
@@ -4162,6 +4152,48 @@ def get_had172():
          -1, +1, -1, +1, +1, +1, -1, +1, +1, -1, -1, +1, +1, -1, +1, +1, +1, -1, +1, -1, +1, +1, +1, +1, -1, -1, +1, +1,
          -1, -1, -1, +1, ],
     ])
+def get_had76():
+    """Paley type-II Hadamard of order 76 = 2(37+1): 37 is a prime = 1 mod 4,
+    so the symmetric order-38 conference matrix S (zero diagonal, S @ S.T =
+    37*I, built from the Jacobsthal matrix of GF(37)) exists and
+    H = [[S+I, S-I], [S-I, -S-I]] is a {+-1} Hadamard matrix. Added for
+    Qwen3-4B's down_proj: in_features 9728 = 76 x 128 has no power-of-two
+    factorisation over the classic hand-built blocks above."""
+    q = 37
+    residues = {(i * i) % q for i in range(1, q)}
+    def chi(x):
+        x %= q
+        return 0.0 if x == 0 else (1.0 if x in residues else -1.0)
+    Q = torch.FloatTensor([[chi(i - j) for j in range(q)] for i in range(q)])
+    S = torch.zeros(q + 1, q + 1)
+    S[0, 1:] = 1.0
+    S[1:, 0] = 1.0
+    S[1:, 1:] = Q
+    eye = torch.eye(q + 1)
+    return torch.cat([
+        torch.cat([S + eye, S - eye], dim=1),
+        torch.cat([S - eye, -S - eye], dim=1),
+    ])
+
+
+def get_had68():
+    """Paley type-I Hadamard of order 68 = 67 + 1: 67 is a prime = 3 mod 4, so
+    the Jacobsthal matrix Q of GF(67) is skew-symmetric, S = [[0, 1], [-1, Q]]
+    is a skew conference matrix (S @ S.T = 67*I) and H = S + I is a {+-1}
+    Hadamard matrix. Added for Qwen3-14B's down_proj: in_features 17408 =
+    68 x 256 (the rest of that model, 5120 = 40 x 128, was already covered)."""
+    q = 67
+    residues = {(i * i) % q for i in range(1, q)}
+    def chi(x):
+        x %= q
+        return 0.0 if x == 0 else (1.0 if x in residues else -1.0)
+    S = torch.zeros(q + 1, q + 1)
+    S[0, 1:] = 1.0
+    S[1:, 0] = -1.0
+    S[1:, 1:] = torch.FloatTensor([[chi(i - j) for j in range(q)] for i in range(q)])
+    return S + torch.eye(q + 1)
+
+
 def get_had44():
     return torch.FloatTensor([
     [+1, -1, +1, +1, -1, -1, -1, -1, +1, +1, -1, +1, +1, -1, +1, +1, -1, -1, +1, +1, -1, +1, +1, +1, -1, +1, -1, +1, +1, -1, +1, -1, +1, +1, +1, -1, -1, -1, -1, -1, -1, -1, -1, +1],
