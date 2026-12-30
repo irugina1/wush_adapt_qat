@@ -12,6 +12,8 @@ scipy
 
 # Optional / tooling
 bitsandbytes              # decoupled_adamw_8bit optimizer
+# triton                  # optional: nvfp_triton / nvfp_four_over_six precisions
+# lm-eval                 # optional: downstream/ benchmark harnesses
 peft                      # LoRA finetuning + AutoPeftModelForCausalLM in eval.py
 fire
 wandb

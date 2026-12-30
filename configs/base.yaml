@@ -22,8 +22,16 @@ model:
   dtype: bfloat16
   gradient_checkpointing: false
 
+distill_config:
+  enabled: false
+  teacher_path: null  # local stage-A checkpoint dir, or an HF hub id for healing
+  temperature: 1.0
+  # QUASAR QAD recipe: train only the quantized linears (embeddings, lm_head,
+  # norms frozen to prevent student drift)
+  freeze_non_quantized: false
+
 quant_config:
-  # base | simulated | fwdwalo_<TRANSFORM>[_fixed][_weightonly]_<PRECISION>
+  # base | simulated | fwdwalo_<TRANSFORM>[_fixed][_weightonly][_had-fallback]_<PRECISION>
   # 'simulated' is HALO's fake-quant grid: it additionally reads the
   # fwd/bwd1/bwd2 blocks documented in qllmt/nn/fn_modules.py (defaults: all
   # 'none' == bf16 training; scripts/fft_walo.sh exposes them as env knobs).
@@ -48,12 +56,18 @@ optimizer:
   eps: 1.0e-8
   weight_decay: 0.0
 
+# Optional global gradient-norm clipping (FSDP-aware: uses FSDP's
+# clip_grad_norm_ under torchrun so the norm is all-reduced first).
+# grad_clip_norm: 1.0
+
 # FSDP (used when launched via torchrun / NPROC>1; ignored single-process)
 fsdp_config:
   sharding_strategy: FULL_SHARD
-  mixed_precision: FULL
-  activation_checkpointing: true
-  activation_checkpointing_reentrant: true
+  mixed_precision: FULL  # FULL (no FSDP casting) | PURE | DEFAULT (fp32 grad reduction)
+  # follows model.gradient_checkpointing (GRAD_CKPT) unless forced true here
+  activation_checkpointing: false
+  # false = NO_REENTRANT, matching the single-GPU use_reentrant=False
+  activation_checkpointing_reentrant: false
   forward_prefetch: true
   activation_cpu_offload: false
   limit_all_gathers: true

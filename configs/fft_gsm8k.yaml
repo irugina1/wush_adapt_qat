@@ -1,4 +1,6 @@
 # GSM8K overlay for configs/base.yaml (shorter sequences than sql/viggo).
+# Keep 256: pad-free batches matter for WUSH calibration statistics
+# (see README "Known limitations").
 max_seq_len: 256
 
 train_loader:

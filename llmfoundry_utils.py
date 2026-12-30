@@ -15,6 +15,34 @@ log = logging.getLogger(__name__)
 _DTYPE_ALIASES = {'bf16': 'bfloat16', 'fp16': 'float16', 'fp32': 'float32'}
 
 
+def configure_sdpa_backend(log: logging.Logger) -> None:
+    """Optionally override torch's scaled_dot_product_attention backend.
+    WALO_SDPA=stock (default) | cudnn | flash. 'auto' is accepted as 'stock'.
+
+    Probed 2026-09-16 on B200 (torch 2.10+cu128): the isolated SDPA op runs
+    3x faster under cuDNN than the stock flash pick, but inside the HF
+    Qwen3 forward the cuDNN backend rejects the call and torch falls to the
+    unfused math kernel — 7x slower and twice the memory (an 18k-token rank
+    OOMed). So the default leaves the dispatcher alone; the env knob is kept
+    for controlled experiments. What does matter on this GPU is avoiding an
+    explicit padding mask (2.5x per sequence): see train.py's
+    trim_microbatch_padding."""
+    mode = os.environ.get('WALO_SDPA', 'stock').lower()
+    if mode == 'auto':
+        mode = 'stock'
+    if not torch.cuda.is_available() or mode == 'stock':
+        return
+    cuda = torch.backends.cuda
+    if mode == 'cudnn':
+        cuda.enable_flash_sdp(False); cuda.enable_mem_efficient_sdp(False); cuda.enable_cudnn_sdp(True)
+    elif mode == 'flash':
+        cuda.enable_cudnn_sdp(False); cuda.enable_mem_efficient_sdp(False); cuda.enable_flash_sdp(True)
+    else:
+        raise ValueError(f'WALO_SDPA={mode!r}: expected stock|cudnn|flash')
+    cap = torch.cuda.get_device_capability()
+    log.info(f'SDPA backend forced: {mode} (WALO_SDPA={os.environ.get("WALO_SDPA")}, sm_{cap[0]}{cap[1]})')
+
+
 def dtype_from_str(dtype_name):
     """'bfloat16'/'bf16'/... -> torch dtype (None passes through). Shared by
     train.py and eval.py so both accept the same precision vocabulary (a
@@ -29,8 +57,7 @@ def dtype_from_str(dtype_name):
 
 
 
-def get_world_size() -> int:
-    return int(os.environ.get('WORLD_SIZE', 1))
+from qllmt.distributed import env_world_size as get_world_size
 
 
 def calculate_batch_size_info(
