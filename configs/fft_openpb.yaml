@@ -1,0 +1,32 @@
+# Open-PerfectBlend overlay for configs/base.yaml — the QUASAR (arXiv
+# 2608.13966) quantization-aware distillation data: teacher-student KL on chat
+# data, seq len 4096. The last 1% of the train split is held out for the
+# fidelity eval (eval_kl.py reads train[99%:]); training never sees it.
+#
+# NOTE: the hub dataset contains ~62k prompt-only rows (no gpt turn) and the
+# llm-foundry 0.8.0 preprocessing map has no skip path — one bad row kills the
+# job. Override hf_name with a locally cleaned copy (the launchers pass
+# train_loader.dataset.hf_name=$HOME/walo_artifacts/data/openpb_clean; regenerate it with
+# openpb_clean.py at the repo root, which keeps rows having both a human and a gpt turn).
+max_seq_len: 4096
+
+train_loader:
+  name: finetuning
+  dataset:
+    hf_name: mlabonne/open-perfectblend
+    split: train[:99%]
+    preprocessing_fn: preprocessing:openpb_preprocessing_function
+    max_seq_len: ${max_seq_len}
+    # Mean real length is ~416 tokens (measured over 3k samples): fixed-4096
+    # batches are ~90% padding, and pad tokens cost full GEMM compute (the
+    # mask only zeroes attention/loss). Trimming each batch to its longest
+    # real sequence is numerically a no-op and ~5x faster wall-clock.
+    allow_pad_trimming: true
+    decoder_only_format: true
+    shuffle: true
+  drop_last: true
+  num_workers: 8
+  pin_memory: false
+  prefetch_factor: 2
+  persistent_workers: true
+  timeout: 0

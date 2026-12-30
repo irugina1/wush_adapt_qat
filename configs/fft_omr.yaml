@@ -1,0 +1,27 @@
+# OpenMathReasoning overlay for configs/base.yaml — QUADAR-style adaptation:
+# a base model (Qwen3-4B-Base) learns instruction following + long-form math
+# reasoning via plain CE on R1 CoT traces. hf_name points at a fixed subset
+# produced by omr_prepare.py (the raw cot split is 3.2M rows); task eval is
+# math500 (eval.py), not a held-out split.
+# The traces carry their own <think> blocks: run with QLLMT_ENABLE_THINKING=1
+# (omr_preprocessing_function refuses to train otherwise).
+max_seq_len: 8192
+
+train_loader:
+  name: finetuning
+  dataset:
+    hf_name: # set via CLI: train_loader.dataset.hf_name=$HOME/walo_artifacts/data/omr_25k_8k
+    split: train
+    preprocessing_fn: preprocessing:omr_preprocessing_function
+    max_seq_len: ${max_seq_len}
+    # Trace lengths spread ~1k-8k tokens; trimming each batch to its longest
+    # real sequence is numerically a no-op and saves the padded-GEMM compute.
+    allow_pad_trimming: true
+    decoder_only_format: true
+    shuffle: true
+  drop_last: true
+  num_workers: 8
+  pin_memory: false
+  prefetch_factor: 2
+  persistent_workers: true
+  timeout: 0
